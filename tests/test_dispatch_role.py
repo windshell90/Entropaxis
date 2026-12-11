@@ -142,6 +142,10 @@ class DispatchRoleTestBase(TestCase):
         self._old_run_dir = getattr(dr, "RUN_DIR", None)
         self.run_dir = self.ws / "run"
         dr.RUN_DIR = self.run_dir
+        # 既有调度单测不启动外部 Node/npx 进程，避免单测耗时膨胀；dislop 门禁行为由 DislopGateIntegrationTests 专门覆测
+        self._dislop_patch = mock.patch.object(dr.check_deliverable, "resolve_dislop_cmd", return_value=None)
+        self._dislop_patch.start()
+        self.addCleanup(self._dislop_patch.stop)
     def tearDown(self) -> None:
         dr.ACTIVE_CONFIG = self._old_active
         dr.TRACE_LOG = self._old_trace
@@ -2772,3 +2776,59 @@ class OutLockTests(DispatchRoleTestBase):
         self.assertEqual(res["exit"], dr.EXIT_OK, res)
         self.assertEqual(len(res["worklog_refs"]), 1)
         self.assertFalse(dr._out_lock_dir(out).exists(), "正常退出后锁已释放")
+
+
+class DislopGateIntegrationTests(TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_collect_dislop_targets_for_doc_and_directory_outputs(self) -> None:
+        md = self.root / "02_方案.md"
+        md.write_text("# 方案\n", encoding="utf-8")
+        self.assertEqual(dr._collect_dislop_targets(md), [md])
+
+        out_dir = self.root / "report_bundle"
+        out_dir.mkdir()
+        (out_dir / "slides.pptx").write_bytes(b"placeholder")
+        (out_dir / "demo.html").write_text("<h1>Hi</h1>", encoding="utf-8")
+        (out_dir / "README.md").write_text(
+            "# 交付说明\n\n```deliverable-state\n"
+            '{"outputs": ["slides.pptx", "demo.html", "../escape.md"]}\n'
+            "```\n",
+            encoding="utf-8",
+        )
+        targets = dr._collect_dislop_targets(out_dir)
+        names = [p.name for p in targets]
+        self.assertEqual(names, ["slides.pptx", "demo.html", "README.md"])
+
+    def test_run_dislop_gate_blocks_defect_error_and_records_notices(self) -> None:
+        md = self.root / "02_方案.md"
+        md.write_text("# 方案\n", encoding="utf-8")
+        fake_res = {
+            "path": str(md),
+            "ok": False,
+            "issues": ["[dislop L3 common/core/artifact-qa/unfilled-placeholder] Unfilled token。👉 Replace"],
+            "warnings": ["[dislop L4 common/core/artifact-qa/placeholder-dead-link] Dead link。👉 Fix"],
+            "fixed": True,
+            "verified": True,
+            "degraded": None,
+        }
+        with mock.patch.object(dr.check_deliverable, "resolve_dislop_cmd", return_value=["dislop"]), \
+             mock.patch.object(dr.check_deliverable, "inspect_file", return_value=fake_res) as m_inspect:
+            errs, notices = dr._run_dislop_gate(md, "Architecture")
+        m_inspect.assert_called_once()
+        self.assertEqual(len(errs), 1)
+        self.assertIn("unfilled-placeholder", errs[0])
+        self.assertTrue(any("已自动清理" in n for n in notices))
+        self.assertTrue(any("placeholder-dead-link" in n for n in notices))
+
+    def test_run_dislop_gate_skip_env(self) -> None:
+        md = self.root / "02_方案.md"
+        md.write_text("# 方案\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"ENTROPAXIS_SKIP_DISLOP": "1"}):
+            errs, notices = dr._run_dislop_gate(md, "Architecture")
+        self.assertEqual(errs, [])
+        self.assertEqual(notices, [])
+

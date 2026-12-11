@@ -47,9 +47,10 @@ except ImportError:  # pragma: no cover - 环境缺 PyYAML 时给出可行动错
     raise
 
 try:
-    from . import paths, setup_agents, update_capsule, role_preferences
+    from . import check_deliverable, paths, setup_agents, update_capsule, role_preferences
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import check_deliverable  # type: ignore
     import paths  # type: ignore
     import setup_agents  # type: ignore
     import update_capsule  # type: ignore
@@ -674,6 +675,69 @@ def _deliverable_issues(path: Path, role: str | None) -> list[str]:
     return issues
 
 
+def _collect_dislop_targets(path: Path) -> list[Path]:
+    """收集需经 dislop 门禁检查的交付物路径（支持单文档与目录型 outputs）。"""
+    if not path.exists():
+        return []
+    if path.is_file():
+        return [path] if path.suffix.lower() in check_deliverable.SUPPORTED_SUFFIXES else []
+    targets: list[Path] = []
+    seen: set[Path] = set()
+    root = path.resolve()
+    state = parse_state_fence(path, STATE_FENCE)
+    if isinstance(state, dict):
+        for rel in state.get("outputs") or []:
+            if not isinstance(rel, str) or not rel.strip():
+                continue
+            cand = (path / rel).resolve()
+            try:
+                cand.relative_to(root)
+            except ValueError:
+                continue
+            if cand.is_file() and cand.suffix.lower() in check_deliverable.SUPPORTED_SUFFIXES and cand not in seen:
+                seen.add(cand)
+                targets.append(cand)
+    readme = (path / "README.md").resolve()
+    if readme.is_file() and readme not in seen:
+        seen.add(readme)
+        targets.append(readme)
+    return targets
+
+
+def _run_dislop_gate(path: Path, role: str | None = None) -> tuple[list[str], list[str]]:
+    """对角色产出执行离线 dislop 门禁：先安全清理 safe 项并核验事实，残留 Defect: error 阻断。"""
+    if os.environ.get("ENTROPAXIS_SKIP_DISLOP", "").strip().lower() in ("1", "true", "yes"):
+        return [], []
+    targets = _collect_dislop_targets(path)
+    if not targets:
+        return [], []
+    cmd = check_deliverable.resolve_dislop_cmd()
+    errors: list[str] = []
+    notices: list[str] = []
+    degraded_seen: set[str] = set()
+    is_dir = path.is_dir()
+    root = path.resolve() if is_dir else None
+    for target in targets:
+        res = check_deliverable.inspect_file(target, fix=True, dislop=True, fail_on="error", dislop_cmd=cmd)
+        prefix = ""
+        if is_dir and root is not None:
+            try:
+                prefix = f"{target.relative_to(root)}: "
+            except ValueError:
+                prefix = f"{target.name}: "
+        for err in res["issues"]:
+            errors.append(f"{prefix}{err}")
+        if res.get("fixed"):
+            notices.append(f"{prefix}dislop 已自动清理 safe 项并通过事实核验")
+        for warn in res.get("warnings") or []:
+            notices.append(f"{prefix}{warn}")
+        deg = res.get("degraded")
+        if deg and deg not in degraded_seen:
+            degraded_seen.add(deg)
+            notices.append(deg)
+    return errors, notices
+
+
 _FRONT_MATTER_RE = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 
 
@@ -989,12 +1053,12 @@ def _timeout_error(profile: dict[str, Any], role: str | None) -> str | None:
 
 
 def _format_repair_prompt(deliverable: Path, reasons: list[str]) -> str:
-    """构造同会话格式修复增量提示词：只修契约问题，不重写正文。"""
+    """构造同会话格式/交付缺陷修复增量提示词：只修契约与客观缺陷，不重写正文。"""
     issues_text = "\n".join(f"- {r}" for r in reasons[:8])
     return (
-        f"[契约局部修复] 你刚才产出的交付物 {deliverable} 未通过格式/围栏校验：\n"
+        f"[契约局部修复] 你刚才产出的交付物 {deliverable} 未通过格式/围栏或 dislop 交付质量校验：\n"
         f"{issues_text}\n\n"
-        "请仅在既有文件上原地补齐/修正上述结构或围栏问题，保留已有分析与正文内容，不要重写全文或另存副本。"
+        "请仅在既有文件上原地补齐/修正上述结构、围栏或客观交付缺陷，保留已有分析与事实内容，不要重写全文或另存副本。"
     )
 
 
@@ -1199,7 +1263,10 @@ def execute_chain(chain: list[dict[str, Any]], prompt: str, cwd: Path, deliverab
             # 承载章并判成功——外置 Reviewer 什么都没做也能记成独立复核。比对须在盖章之前。
             unchanged = produces_file and proc.returncode == 0 and (
                 not deliverable.exists() or _sha256_path(deliverable) == before)
+            dislop_issues: list[str] = []
+            dislop_notices: list[str] = []
             if proc.returncode == 0 and produces_file and not unchanged:
+                dislop_issues, dislop_notices = _run_dislop_gate(deliverable, role)
                 # 判据要求的承载四字段只有盖章能提供，而盖章此前排在判据之后——被调度的
                 # 模型要么猜（方案 §3.3 明说不该让它猜），要么照抄上一轮的旧承载字段才能
                 # 过判据；实测第 5 轮 Reviewer 按要求不写这些字段，反被判 NO_VALID_OUTPUT
@@ -1212,7 +1279,7 @@ def execute_chain(chain: list[dict[str, Any]], prompt: str, cwd: Path, deliverab
             skip_criteria = not produces_file and ROLE_CRITERIA.get(role, {}).get("form") == "code"
             reasons = [] if skip_criteria else (
                 ["交付物未被本次调用写出或改写（沿用既有文件不构成本轮产出）"] if unchanged
-                else _deliverable_issues(deliverable, role))
+                else _deliverable_issues(deliverable, role) + dislop_issues)
             ro_violations: list[str] = []
             if proc.returncode == 0 and ro_before is not None:
                 ro_violations = _readonly_tampered(ro_before, cwd, deliverable)
@@ -1231,6 +1298,7 @@ def execute_chain(chain: list[dict[str, Any]], prompt: str, cwd: Path, deliverab
                    "deliverable": str(deliverable), "deliverable_valid": not reasons,
                    # 判据不合格要说出是哪一条：只报 NO_VALID_OUTPUT 会让人以为是模型不行
                    "criteria_issues": reasons[:8] or None,
+                   "dislop_notices": dislop_notices[:8] or None,
                    "resumed_session_id": resumed_sid,
                    "failure_code": code or None, "usage": usage, "stdout_tail": (proc.stdout or "")[-600:],
                    "stderr_tail": (proc.stderr or "")[-600:]})
@@ -1268,12 +1336,15 @@ def execute_chain(chain: list[dict[str, Any]], prompt: str, cwd: Path, deliverab
                                                 stdin=subprocess.DEVNULL, timeout=prof["timeout_s"])
                         r_ended = _now_iso()
                         r_unchanged = r_proc.returncode == 0 and (not deliverable.exists() or _sha256_path(deliverable) == r_before)
+                        r_dislop_issues: list[str] = []
+                        r_dislop_notices: list[str] = []
                         if r_proc.returncode == 0 and not r_unchanged:
+                            r_dislop_issues, r_dislop_notices = _run_dislop_gate(deliverable, role)
                             stamp_carrier(deliverable, prof["name"],
                                           " ".join(role_preferences.profile_argv_safe(prof)) or prof["name"],
                                           "", audit=(role == "Reviewer"), receipt_id="")
                         r_reasons = (["交付物未被本次修复改写"] if r_unchanged
-                                     else _deliverable_issues(deliverable, role))
+                                     else _deliverable_issues(deliverable, role) + r_dislop_issues)
                         r_ok = r_proc.returncode == 0 and not r_reasons
                         r_code = "" if r_ok else ("NO_VALID_OUTPUT" if r_proc.returncode == 0 else "CHAIN_EXHAUSTED")
                         r_usage = None
@@ -1286,6 +1357,7 @@ def execute_chain(chain: list[dict[str, Any]], prompt: str, cwd: Path, deliverab
                                "argv": repair_argv, "cwd": str(cwd), "executed": True, "exit_code": r_proc.returncode,
                                "duration_s": round(time.time() - r_t0, 1), "deliverable": str(deliverable),
                                "deliverable_valid": not r_reasons, "criteria_issues": r_reasons[:8] or None,
+                               "dislop_notices": r_dislop_notices[:8] or None,
                                "resumed_session_id": repair_sid, "repair": True,
                                "failure_code": r_code or None, "usage": r_usage})
                         if r_ok:
