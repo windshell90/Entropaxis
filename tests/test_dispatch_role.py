@@ -2379,7 +2379,7 @@ class RunFileCapsuleFieldTests(DispatchRoleTestBase):
         spec.loader.exec_module(collector)
         api = self._server_agent_perf()
         if api is None:
-            self.skipTest("缺少工作区专属 dashboard/multiuser/agent_perf.py，"
+            self.skipTest("缺少工作区专属 dashboard/server/agent_perf.py，"
                           "干净检出不含该服务端验证器，跳过服务端契约断言")
 
         # RUN_DIR 改成采集器的真实布局 `<data>/logs/run`，让生产链路逐环对上
@@ -2450,13 +2450,13 @@ class RunFileCapsuleFieldTests(DispatchRoleTestBase):
 
         返回 None = 部署缺失（干净检出不含 dashboard/），调用方 skip。
         """
-        server = SYSTEM_ROOT.parent / "dashboard" / "multiuser" / "agent_perf.py"
+        server = SYSTEM_ROOT.parent / "dashboard" / "server" / "agent_perf.py"
         if not server.is_file():
             return None
         pkg_root = SYSTEM_ROOT.parent
         if str(pkg_root) not in sys.path:
             sys.path.insert(0, str(pkg_root))
-        from dashboard.multiuser import agent_perf as api
+        from dashboard.server import agent_perf as api
         return api
 
 
