@@ -160,7 +160,7 @@ class LintCoverageTests(unittest.TestCase):
         issues = lint.check_json_readers(self.root)
         self.assertEqual(len(issues), 1, issues)
         self.assertIn("emit.py", issues[0])
-        self.write(".claude/skills/demo/scripts/run.py", 'argv = [sys.executable, "tools/emit.py", "--json"]\n')
+        self.write(".agents/skills/demo/scripts/run.py", 'argv = [sys.executable, "tools/emit.py", "--json"]\n')
         self.assertEqual(lint.check_json_readers(self.root), [])
 
     def test_external_command_without_missing_guard_is_flagged(self):
@@ -198,6 +198,21 @@ class LintCoverageTests(unittest.TestCase):
         issues = lint.check_platform_fallback(self.root)
         self.assertEqual(len(issues), 1, issues)
         self.assertIn("跨平台路径不兼容", issues[0])
+
+    def test_instruction_hygiene_flags_four_noise_patterns(self):
+        base = paths.SYSTEM_DIRNAME
+        self.write(f"{base}/rules/clean.md", "按契约执行，因为这样能避免覆盖人工真源。\n")
+        self.assertEqual(lint.check_instruction_hygiene(self.root), [])
+        self.write(
+            f"{base}/rules/noisy.md",
+            "IMPORTANT: 必须严格使用 multi_grep 扫描测试夹具。\n```\nIMPORTANT\n```\n",
+        )
+        issues = lint.check_instruction_hygiene(self.root)
+        self.assertEqual(len(issues), 4, issues)
+        self.assertTrue(any("强语气恐吓词" in i for i in issues))
+        self.assertTrue(any("同句叠档" in i for i in issues))
+        self.assertTrue(any("宿主工具耦合" in i for i in issues))
+        self.assertTrue(any("规则自违词" in i for i in issues))
         self.write(f"{base}/tools/posix_path.py", 'import tempfile\ntmp = tempfile.gettempdir()\n')
         self.assertEqual(lint.check_platform_fallback(self.root), [])
     def test_tool_without_error_test_is_flagged(self):

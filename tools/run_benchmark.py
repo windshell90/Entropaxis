@@ -193,7 +193,17 @@ def _probe_checks_worker(target_root: Path, fixtures_path: Path) -> dict[str, di
         cd_script = target_root / "tools" / "check_distribution.py"
         if cd_script.is_file():
             import check_distribution as cd  # noqa: PLC0415
-            files = cd.distribution_files(target_root)
+            try:
+                files = cd.distribution_files(target_root)
+            except cd.ToolError:
+                files = [
+                    p.relative_to(target_root).as_posix()
+                    for p in sorted(target_root.rglob("*"))
+                    if p.is_file()
+                    and not any(part in {".git", "data", "__pycache__"} for part in p.relative_to(target_root).parts)
+                    and p.suffix != ".pyc"
+                    and p.name != ".DS_Store"
+                ]
             shipped, demo_files = cd.partition_shipped(files)
             recip = tmp / "recipient_ws"
             recip.mkdir()

@@ -1645,7 +1645,7 @@ def check_json_readers(root: Path) -> list[str]:
         return []
     readers: list[tuple[Path, str]] = []
     globs = [(tools, "*.py"), (system / "skills", "*/scripts/*"), (system / ".github", "**/*.yml")]
-    globs += [(root / d, "*/scripts/*") for d in (".claude/skills", ".agents/skills")]
+    globs += [(root / d, "*/scripts/*") for d in (".agents/skills",)]
     for base, pattern in globs:
         for path in base.glob(pattern) if base.is_dir() else []:
             try:
@@ -1667,6 +1667,49 @@ def check_json_readers(root: Path) -> list[str]:
             f"[--json 无程序读者] tools/{tool.name} 提供 --json，但工具、Skill 脚本与 CI 中没有带 --json 的调用；"
             "按《工具设计》3.3 删除该开关，或在调用方补上真实读者。"
         )
+    return issues
+
+
+_ALLCAPS_SHOUT = re.compile(r"(?<![A-Za-z0-9_`])(IMPORTANT|NEVER|MUST|ALWAYS)(?![A-Za-z0-9_`])")
+_STACKED_FORCE = re.compile(r"必须严格|严禁绝对|绝对严禁|一律严禁|严禁一律|必须一律|绝对不得|严禁擅自")
+_HOST_SPECIFIC_TOOL = re.compile(r"\bmulti_grep\b|offset/limit")
+_BANNED_CALQUE = re.compile(r"夹具|载荷")
+
+
+def check_instruction_hygiene(root: Path) -> list[str]:
+    """第 39 项：指令卫生检查（《根系统治理》规则审计流程第 3 条 / 《表达文风》指令卫生）。
+
+    机械检出入口与规则正文中的四类高频噪声：全大写恐吓词、同句叠档强语气、宿主专属工具名、
+    禁用机械直译词。只报建议项，不阻断；语义级常识说教与过时补丁由人工审计覆盖。
+    """
+    system = root / paths.SYSTEM_DIRNAME
+    targets = sorted([
+        *((system / "entrypoints").glob("*.md") if (system / "entrypoints").is_dir() else ()),
+        *((system / "rules").glob("*.md") if (system / "rules").is_dir() else ()),
+    ])
+    issues = []
+    for path in targets:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        rel = path.relative_to(root)
+        in_fence = False
+        is_style_doc = path.name in ("表达文风.md", "01_根系统治理.md")
+        for lineno, line in enumerate(lines, 1):
+            if line.strip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            if not is_style_doc and _ALLCAPS_SHOUT.search(line):
+                issues.append(f"[强语气恐吓词] {rel}:{lineno} 含全大写恐吓词；改为平实陈述并写明原因。")
+            if not is_style_doc and _STACKED_FORCE.search(line):
+                issues.append(f"[同句叠档] {rel}:{lineno} 含叠档强语气；按《表达文风》仅留一档强度。")
+            if _HOST_SPECIFIC_TOOL.search(line):
+                issues.append(f"[宿主工具耦合] {rel}:{lineno} 硬编码宿主专属工具名；改为意图描述或控制面脚本。")
+            if not is_style_doc and _BANNED_CALQUE.search(line):
+                issues.append(f"[规则自违词] {rel}:{lineno} 含禁用机械直译词（夹具/载荷）；改用自然中文。")
     return issues
 
 
@@ -1710,6 +1753,7 @@ def main() -> int:
         ("36. 跨平台适配检查", check_platform_fallback, True),
         ("37. 工具异常路径测试检查", check_tool_error_tests, True),
         ("38. --json 程序读者检查", check_json_readers, False),
+        ("39. 指令卫生检查", check_instruction_hygiene, False),
     ]
 
     all_issues = []
