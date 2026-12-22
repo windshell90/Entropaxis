@@ -229,8 +229,8 @@ def sync_entrypoints(verbose: bool = True) -> bool:
 
     return success
 
-# Claude Code 与 Codex 的项目级 Skill 发现目录（相对工作区根）
-SKILL_LINK_DIRS = (".claude/skills", ".agents/skills")
+# 项目级 Skill 发现目录（相对工作区根）：只挂 .agents/skills，.claude 已废弃
+SKILL_LINK_DIRS = (".agents/skills",)
 
 
 def link_skills(verbose: bool = True, *, system_dir: Path | None = None) -> bool:

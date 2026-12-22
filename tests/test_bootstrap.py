@@ -52,17 +52,17 @@ class LinkSkillsTests(TestCase):
             for name in ("alpha", "beta"):
                 (system / "skills" / name).mkdir(parents=True)
                 (system / "skills" / name / "SKILL.md").write_text("x", encoding="utf-8")
-            claude = Path(tmp) / ".claude" / "skills"
-            (claude / "beta").mkdir(parents=True)  # 用户另装的同名 Skill
-            (claude / "gone").symlink_to("../../.entropaxis/skills/gone")  # 已退役 Skill 的残链
+            agents = Path(tmp) / ".agents" / "skills"
+            (agents / "beta").mkdir(parents=True)  # 用户另装的同名 Skill
+            (agents / "gone").symlink_to("../../.entropaxis/skills/gone")  # 已退役 Skill 的残链
 
             self.assertTrue(link_skills(verbose=False, system_dir=system))
             self.assertTrue(link_skills(verbose=False, system_dir=system))  # 幂等
 
-            self.assertTrue((claude / "alpha" / "SKILL.md").is_file())
-            self.assertTrue((Path(tmp) / ".agents" / "skills" / "beta" / "SKILL.md").is_file())
-            self.assertFalse((claude / "beta").is_symlink())
-            self.assertFalse((claude / "gone").is_symlink())
+            self.assertTrue((agents / "alpha" / "SKILL.md").is_file())
+            self.assertFalse((agents / "beta").is_symlink())
+            self.assertFalse((agents / "gone").is_symlink())
+            self.assertFalse((Path(tmp) / ".claude").exists())  # 不再挂 .claude
 
 
 
