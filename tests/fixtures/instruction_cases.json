@@ -303,27 +303,6 @@
     },
     {
       "kind": "positive",
-      "instruction": "整理发票",
-      "expect": [
-        "报销归总"
-      ]
-    },
-    {
-      "kind": "positive",
-      "instruction": "把这个月的报销归总一下",
-      "expect": [
-        "报销归总"
-      ]
-    },
-    {
-      "kind": "positive",
-      "instruction": "报销初始化",
-      "expect": [
-        "报销归总"
-      ]
-    },
-    {
-      "kind": "positive",
       "instruction": "审修",
       "expect": [
         "审计",
@@ -341,14 +320,6 @@
       "instruction": "配置一下自动化部署流水线",
       "expect": [],
       "note": "自动化部署/流水线同样由 exclude 抑制"
-    },
-    {
-      "kind": "positive",
-      "instruction": "这些发票该报了",
-      "expect": [
-        "报销归总"
-      ],
-      "note": "「发票该报」已登记"
     },
     {
       "kind": "positive",
@@ -483,12 +454,6 @@
       "instruction": "检查一下这段函数",
       "expect": [],
       "note": "函数检查不是控制面健康检查"
-    },
-    {
-      "kind": "negative",
-      "instruction": "这个 bug 该报了",
-      "expect": [],
-      "note": "缺陷上报不是发票报销"
     },
     {
       "kind": "negative",
