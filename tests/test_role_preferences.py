@@ -144,7 +144,7 @@ print(json.dumps({{"type": "result", "result": nonce, "model": "requested-alias"
         self.assertIsNone(report["first_available_preference"])
 
     def test_unisolated_adapters_do_not_launch_or_change_selection(self):
-        for agent in ("agy", "opencode", "mimo"):
+        for agent in ("agy", "opencode", "mimo", "copilot"):
             executable = self.root / agent
             executable.write_bytes((self.root / "omp").read_bytes())
             executable.chmod(0o755)
@@ -396,6 +396,7 @@ class PreferenceContractTests(unittest.TestCase):
                 "agy": ["--output-format", "json"],
                 "opencode": ["--format", "json"],
                 "mimo": ["--format", "json"],
+                "copilot": ["--output-format", "json"],
             },
         )
         for agent, flags in rp.USAGE_FLAGS.items():
@@ -462,6 +463,71 @@ class PreferenceContractTests(unittest.TestCase):
         self.assertIsNone(rp.parse_usage('{"type": "error", "error": "rate limit"}', "claude"))
         self.assertIsNone(rp.parse_usage('{"type": "turn.failed", "error": "bad request"}', "codex"))
         self.assertIsNone(rp.parse_usage('{"unsupported": 1}', "unsupported_agent"))
+
+    def test_copilot_profile_resume_and_parse_usage(self) -> None:
+        prof = {"agent": "copilot", "model": "claude-sonnet-5.6"}
+        self.assertEqual(
+            rp.profile_argv(prof),
+            ["copilot", "--model", "claude-sonnet-5.6", "-p", rp.PROMPT, "--allow-all-tools"],
+        )
+        self.assertEqual(
+            rp.resume_argv(prof, "19b806a4-5ab2-45a4-bc21-f556fe066c1e", "continue"),
+            [
+                "copilot", "--model", "claude-sonnet-5.6",
+                "--resume", "19b806a4-5ab2-45a4-bc21-f556fe066c1e",
+                "-p", "continue", "--allow-all-tools", "--output-format", "json",
+            ],
+        )
+        stdout = "\n".join([
+            json.dumps({"type": "session.start", "data": {"sessionId": "cp-sess-01", "selectedModel": "claude-sonnet-5.6"}}),
+            json.dumps({"type": "assistant.message", "data": {"model": "claude-sonnet-5.6", "content": "OK", "outputTokens": 12}}),
+            json.dumps({
+                "type": "session.usage_checkpoint",
+                "data": {
+                    "promptCacheBreakState": [{
+                        "conversation": "main",
+                        "models": {
+                            "claude-sonnet-5.6": {
+                                "model": "claude-sonnet-5.6",
+                                "model_call_id": "msg_1",
+                                "prompt_tokens": 32000,
+                                "cache_read": 20000,
+                                "cache_write": 10000,
+                            }
+                        },
+                    }]
+                },
+            }),
+            # Duplicate checkpoint with same model_call_id must not double-count
+            json.dumps({
+                "type": "session.usage_checkpoint",
+                "data": {
+                    "promptCacheBreakState": [{
+                        "conversation": "main",
+                        "models": {
+                            "claude-sonnet-5.6": {
+                                "model": "claude-sonnet-5.6",
+                                "model_call_id": "msg_1",
+                                "prompt_tokens": 32000,
+                                "cache_read": 20000,
+                                "cache_write": 10000,
+                            }
+                        },
+                    }]
+                },
+            }),
+            json.dumps({"type": "result", "sessionId": "cp-sess-01", "exitCode": 0}),
+        ])
+        usage = rp.parse_usage(stdout, "copilot")
+        self.assertIsNotNone(usage)
+        self.assertEqual(usage["session_id"], "cp-sess-01")
+        self.assertIsNone(usage["cost_usd"])
+        self.assertEqual(
+            usage["models"]["claude-sonnet-5.6"],
+            {"in": 2000, "out": 12, "cache_read": 20000, "cache_write": 10000},
+        )
+        resp, ident = rp._assistant_response(stdout, "copilot")
+        self.assertEqual((resp, ident), ("OK", "claude-sonnet-5.6"))
 
 
 class ProcessTerminationPlatformTests(unittest.TestCase):

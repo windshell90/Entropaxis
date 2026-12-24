@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 from typing import Any
 
-AGENTS = ("claude", "codex", "pi", "omp", "agy", "opencode", "mimo")
+AGENTS = ("claude", "codex", "pi", "omp", "agy", "opencode", "mimo", "copilot")
 HARD_ROLES = frozenset(("Reviewer", "Maintainer"))
 DEFAULT_AFFINITY_ZONES: dict[str, str] = {
     "Researcher": "production",
@@ -41,12 +41,13 @@ USAGE_FLAGS: dict[str, list[str]] = {
     "agy": ["--output-format", "json"],
     "opencode": ["--format", "json"],
     "mimo": ["--format", "json"],
+    "copilot": ["--output-format", "json"],
 }
 
-RESUME_AGENTS = frozenset(("claude", "codex", "omp", "pi"))
+RESUME_AGENTS = frozenset(("claude", "codex", "omp", "pi", "copilot"))
 
 PROBE_SYSTEM_PROMPT = "You are an isolated model availability probe. Follow only the user message."
-CONTEXT_UNISOLATED_PROBE_AGENTS = frozenset(("agy", "opencode", "mimo"))
+CONTEXT_UNISOLATED_PROBE_AGENTS = frozenset(("agy", "opencode", "mimo", "copilot"))
 PROCESS_REAP_TIMEOUT_S = 1
 # 超时兜底链的最末一级：profile.timeout_s → roles.<Role>.timeout_s → default_timeout_s → 本值
 FALLBACK_TIMEOUT_S = 900
@@ -128,6 +129,8 @@ def profile_argv(profile: dict[str, Any]) -> list[str]:
         return [agent, "exec", "--model", model, PROMPT]
     if agent in ("opencode", "mimo"):
         return [agent, "run", "--model", model, PROMPT]
+    if agent == "copilot":
+        return [agent, "--model", model, "-p", PROMPT, "--allow-all-tools"]
     return [agent, "--model", model, "-p", PROMPT]
 
 
@@ -147,6 +150,8 @@ def resume_argv(profile: dict[str, Any], session_id: str, prompt: str) -> list[s
     flags = USAGE_FLAGS.get(agent, [])
     if agent in ("claude", "omp"):
         return [agent, "--model", model, "--resume", session_id, "-p", prompt, *flags]
+    if agent == "copilot":
+        return [agent, "--model", model, "--resume", session_id, "-p", prompt, "--allow-all-tools", *flags]
     if agent == "codex":
         return [agent, "exec", "resume", session_id, "--model", model, prompt, *flags]
     return [agent, "--model", model, "--session", session_id, "-p", prompt, *flags]
@@ -354,6 +359,7 @@ def _probe_argv(profile: dict[str, Any], prompt: str) -> list[str]:
         "agy": ["--output-format", "json", "--mode", "plan", "--sandbox"],
         "opencode": ["--format", "json"],
         "mimo": ["--format", "json"],
+        "copilot": ["--output-format", "json", "--no-custom-instructions"],
     }
     return argv + flags[agent]
 
@@ -407,6 +413,13 @@ def _assistant_response(stdout: str, agent: str) -> tuple[str | None, str | None
                 identity = _resolved_model(message)
                 if identity is not None:
                     identities.add(identity)
+        elif agent == "copilot" and event.get("type") == "assistant.message":
+            data = event.get("data")
+            if isinstance(data, dict) and isinstance(data.get("content"), str):
+                texts.append(data["content"])
+                model_id = data.get("model")
+                if isinstance(model_id, str) and model_id:
+                    identities.add(model_id)
     response = "".join(texts)
     if not response:
         return None, None
@@ -422,7 +435,7 @@ def parse_usage(stdout: str, agent: str) -> dict[str, Any] | None:
     """
     if not isinstance(stdout, str) or not stdout.strip():
         return None
-    if agent not in ("claude", "codex", "omp", "pi", "agy", "opencode", "mimo"):
+    if agent not in ("claude", "codex", "omp", "pi", "agy", "opencode", "mimo", "copilot"):
         return None
 
     events: list[dict[str, Any]] = []
@@ -606,6 +619,60 @@ def parse_usage(stdout: str, agent: str) -> dict[str, Any] | None:
             "session_id": session_id or "",
             "models": models,
             "cost_usd": round(total_cost, 6) if has_cost else None,
+        }
+
+    elif agent == "copilot":
+        session_id = None
+        models = {}
+        seen_calls: set[str] = set()
+        for ev in events:
+            ev_type = ev.get("type")
+            data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+            if ev_type == "session.start":
+                sid = data.get("sessionId")
+                if isinstance(sid, str) and sid and session_id is None:
+                    session_id = sid
+            elif ev_type == "result":
+                sid = ev.get("sessionId")
+                if isinstance(sid, str) and sid and session_id is None:
+                    session_id = sid
+            elif ev_type == "assistant.message":
+                m_name = str(data.get("model") or "")
+                out = int(data.get("outputTokens") or 0)
+                if out > 0:
+                    if m_name not in models:
+                        models[m_name] = {"in": 0, "out": 0, "cache_read": 0, "cache_write": 0}
+                    models[m_name]["out"] += out
+            elif ev_type == "session.usage_checkpoint":
+                for state in data.get("promptCacheBreakState") or []:
+                    if not isinstance(state, dict):
+                        continue
+                    for m_key, m_info in (state.get("models") or {}).items():
+                        if not isinstance(m_info, dict):
+                            continue
+                        call_id = m_info.get("model_call_id")
+                        if isinstance(call_id, str) and call_id:
+                            if call_id in seen_calls:
+                                continue
+                            seen_calls.add(call_id)
+                        m_name = str(m_info.get("model") or m_key or "")
+                        prompt_tokens = int(m_info.get("prompt_tokens") or 0)
+                        c_read = int(m_info.get("cache_read") or 0)
+                        c_write = int(m_info.get("cache_write") or 0)
+                        inp = max(0, prompt_tokens - c_read - c_write)
+                        if not any((inp, c_read, c_write)):
+                            continue
+                        if m_name not in models:
+                            models[m_name] = {"in": 0, "out": 0, "cache_read": 0, "cache_write": 0}
+                        models[m_name]["in"] += inp
+                        models[m_name]["cache_read"] += c_read
+                        models[m_name]["cache_write"] += c_write
+        if not models:
+            return None
+        return {
+            "session_id": session_id or "",
+            "models": models,
+            "cost_usd": None,
         }
 
     return None

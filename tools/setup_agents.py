@@ -65,7 +65,7 @@ ROOT = paths.WORKSPACE_ROOT
 DEFAULT_CONFIG_PATH = paths.DATA_DIR / "templates" / "roles.yaml"
 TEMPLATE_PATH = paths.SYSTEM_DIR / "templates" / "instance" / "roles.template.yaml"
 PROMPT = "{PROMPT}"
-PROMPT_FLAG_FAMILIES = {"omp", "claude", "pi", "agy"}  # print-mode CLI 族
+PROMPT_FLAG_FAMILIES = {"omp", "claude", "pi", "agy", "copilot"}  # print-mode CLI 族
 SHELL_METACHARS = set(';&|`$><\n')
 ROLE_NAME_RE = re.compile(r"^[A-Z][A-Za-z]*$")
 
@@ -234,6 +234,17 @@ KNOWN_AGENTS: list[AgentInfo] = [
         description="小米 MiMo Code 终端 coding assistant；模型格式 provider/model，配置文件 mimocode.json",
         presets={  # headless 是 run <位置参数>，非 -p {PROMPT}
             "Builder": "mimo run --model xiaomi/mimo-v2.5-pro {prompt}",
+        },
+    ),
+    AgentInfo(
+        id="copilot",
+        name="GitHub Copilot CLI (copilot)",
+        cli="copilot",
+        version_cmd=["copilot", "--version"],
+        description="GitHub Copilot 官方终端 coding agent；支持 -p 非交互 JSONL 流与 --resume 续接",
+        presets={
+            "Architecture": "copilot --model claude-opus-5.5 -p {prompt} --allow-all-tools",
+            "Builder": "copilot --model claude-sonnet-5.6 -p {prompt} --allow-all-tools",
         },
     ),
 ]

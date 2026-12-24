@@ -9,7 +9,7 @@
 - 事务/胶囊研讨与定位先调 `find_capsule.py`，未命中再全局检索；项目解析用 `resolve_project.py`；干系人与人员消歧用 `resolve_stakeholder.py`
 - 代码检索优先使用宿主内置搜索工具；走命令行时用 `rg` 替代 `grep`
 - 打开本地文件统一执行 `python3 .entropaxis/tools/open_file.py <path>`（交付时加 `--on-deliver`，`.md` 等中间产物不自动打开）
-- 会话默认担任 Manager，只编排不直接产出专业交付物（调研/方案/设计/代码/审计/验收/汇报），除 `.entropaxis/rules/角色协作.md`「直接执行豁免」外，先走 `python3 .entropaxis/tools/dispatch_role.py resolve` -> `run`；宿主子代理仅用于只读探索
+- 会话默认担任 Manager 并直接兼任 Researcher（调研/选型/提需求无需单独派遣）；其余专业交付物（方案/设计/代码/审计/验收/汇报）除 `.entropaxis/rules/角色协作.md`「直接执行豁免」外，先走 `python3 .entropaxis/tools/dispatch_role.py resolve` -> `run`；宿主子代理仅用于只读探索
 
 ## 安全边界
 
